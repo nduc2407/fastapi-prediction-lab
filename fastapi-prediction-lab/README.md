@@ -1,3 +1,4 @@
+
 # ⚡ FastAPI Prediction Lab
 
 > **Seminar Chapter 12: Creating an efficient prediction API endpoint with FastAPI**  
@@ -14,8 +15,8 @@ Mọi con số trên giao diện (thời gian server, roundtrip trình duyệt, 
 ### 1. ⚙️ Backend (FastAPI & Machine Learning)
 - **Quản lý vòng đời (`lifespan`)**: Tải mô hình TF-IDF + Multinomial Naive Bayes vào bộ nhớ đúng một lần duy nhất lúc khởi động, sẵn sàng phục vụ tức thì mà không lặp lại I/O disk.
 - **Xử lý tác vụ CPU-Bound chuẩn mực**: Khai báo endpoint dự đoán bằng `def` (chạy trên ThreadPool của AnyIO/Starlette) thay vì `async def`, ngăn chặn tuyệt đối việc nghẽn Event Loop khi tính toán ma trận.
-- **SHA-256 Keyed LRU Cache**: Cache in-memory lưu trữ kết quả phân loại bằng hash SHA-256 của chuỗi văn bản, tiết kiệm RAM cho văn bản dài và thread-safe.
-- **Smart Batch Processing**: Endpoint `/api/prediction/batch` tự động đối soát cache trước — chỉ chuyển các mẫu chưa có trong cache vào mô hình suy luận, gộp kết quả trả về trong một lượt.
+- **Disk-based Caching (`joblib.Memory`)**: Lưu trữ bộ nhớ đệm kết quả phân loại xuống ổ đĩa bằng `joblib.Memory` (khớp Chapter 12), bọc `threading.Lock` an toàn đa luồng và đếm chính xác hit/miss.
+- **Smart Batch Processing**: Endpoint `/api/prediction/batch` tận dụng chung lớp cache `joblib.Memory` cho từng văn bản trong lô, tránh tính toán lặp lại.
 - **Đo lường & Quan sát (Observability)**:
   - Header chuẩn `X-Process-Time-Ms` (micro-benchmark thời gian xử lý thực tại backend) & `X-Request-ID`.
   - Structured JSON Logging qua `python-json-logger`.
@@ -56,7 +57,7 @@ fastapi-prediction-lab/
 │   │   ├── app/                      
 │   │   │   ├── config.py             # Cấu hình môi trường, hằng số, ngưỡng giới hạn
 │   │   │   ├── main.py               # FastAPI app, endpoints, middleware, metrics
-│   │   │   ├── model_service.py      # LRU Cache SHA256 & Pipeline suy luận scikit-learn
+│   │   │   ├── model_service.py      # Disk Cache joblib.Memory & Pipeline suy luận scikit-learn
 │   │   │   └── schemas.py            # Pydantic models (Input / Output validation)
 │   │   ├── models/                   # File mô hình lưu trữ (.joblib) & metadata
 │   │   ├── scripts/train_model.py    # Script huấn luyện lại mô hình từ 20 Newsgroups
@@ -187,9 +188,9 @@ npm run build        # Biên dịch production build cho ứng dụng web
 1. **Async vs Sync trong FastAPI**:
    - Tác vụ I/O mạng / Database async (HTTP calls, asyncpg) ➡️ Dùng `async def`.
    - Tác vụ nặng CPU (Inference scikit-learn, PyTorch, xử lý ảnh) ➡️ Dùng **`def` thông thường**. FastAPI sẽ tự động điều phối sang threadpool riêng của AnyIO, giữ cho Event Loop luôn rảnh rỗi để tiếp nhận request mới.
-2. **Quản lý Cache thông minh**:
-   - Không lưu key là chuỗi văn bản dài hàng ngàn ký tự để tránh phình bộ nhớ RAM ➡️ Dùng mã băm **SHA-256 (32 bytes)** làm khóa cho LRU Cache.
-   - Luôn bọc khóa đồng bộ `threading.Lock` xung quanh thao tác đọc/ghi cache để đảm bảo an toàn đa luồng.
+2. **Cache kết quả với `joblib.Memory`**:
+   - Dùng `joblib.Memory` lưu kết quả suy luận theo hash của văn bản xuống ổ đĩa (`.joblib_cache/`), giữ nguyên được dữ liệu cache kể cả khi khởi động lại server.
+   - Bọc khóa đồng bộ `threading.Lock` xung quanh thao tác đọc/ghi cache để đảm bảo an toàn đa luồng khi FastAPI chạy nhiều request đồng thời trong ThreadPool.
 3. **Đo đạc độ trễ chuẩn**:
    - Sử dụng `time.perf_counter()` trong middleware HTTP để đo độ trễ chính xác đến micro-giây, trả về qua header `X-Process-Time-Ms` để phía client có thể đối chiếu chênh lệch mạng.
 

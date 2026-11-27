@@ -203,12 +203,12 @@ export default function App() {
               <span className="kpi-icon-box">
                 <DatabaseIcon size={16} />
               </span>
-              <span className="kpi-title">BỘ NHỚ ĐỆM (LRU)</span>
+              <span className="kpi-title">BỘ NHỚ ĐỆM (JOBLIB)</span>
             </div>
             <div className="kpi-value">
-              {cacheStats ? `${cacheStats.size} / ${cacheStats.max_size}` : "6 mục"}
+              {cacheStats ? `${cacheStats.size} mục` : "0 mục"}
             </div>
-            <div className="kpi-desc">Tỉ lệ Hit: {hitRatePct}% (Khóa SHA-256)</div>
+            <div className="kpi-desc">Tỉ lệ Hit: {hitRatePct}% (joblib.Memory · Disk)</div>
           </div>
 
           <div className="kpi-card">
@@ -254,7 +254,7 @@ export default function App() {
               <div className="widget-header">
                 <span className="widget-title">
                   <DatabaseIcon size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: 6 }} />
-                  Bộ nhớ đệm (LRU)
+                  Cache (joblib.Memory)
                 </span>
                 <span className="widget-badge">{hitRatePct}% Hit</span>
               </div>
@@ -296,8 +296,8 @@ export default function App() {
                   <span className="info-val">TF-IDF (1-2 gram)</span>
                 </div>
                 <div className="info-row">
-                  <span className="info-key">Cache Key:</span>
-                  <span className="info-val">SHA-256 (32B)</span>
+                  <span className="info-key">Cache Engine:</span>
+                  <span className="info-val">joblib.Memory (Disk)</span>
                 </div>
                 <div className="info-row">
                   <span className="info-key">Execution:</span>

@@ -1,9 +1,8 @@
-"""Dịch vụ model: nạp một lần, dự đoán, cache LRU trong RAM có đếm hit/miss chính xác."""
+"""Dịch vụ model: nạp một lần bằng joblib.load, dự đoán, cache đĩa bằng joblib.Memory."""
 
-import hashlib
 import threading
 import warnings
-from collections import OrderedDict
+from collections.abc import Callable
 from pathlib import Path
 
 warnings.filterwarnings("ignore")
@@ -11,50 +10,71 @@ warnings.filterwarnings("ignore")
 import joblib
 from sklearn.pipeline import Pipeline
 
-from .config import CACHE_SIZE
+from .config import CACHE_DIR, CACHE_SIZE
 from .schemas import CacheStats, PredictionOutput, ScoredCategory
 
 Ranked = tuple[tuple[str, float], ...]  # (nhãn, xác suất) giảm dần, bất biến nên an toàn để cache
 
 
-class LruCache:
-    """LRU an toàn đa luồng. Không dùng functools.lru_cache vì cần biết chính xác
-    từng lần gọi là hit hay miss khi nhiều thread chạy song song."""
+class JoblibDiskCache:
+    """Disk-based cache dùng joblib.Memory (Chapter 12: Caching results with Joblib),
+    bọc lock để đếm chính xác hit/miss khi nhiều thread chạy song song."""
 
-    def __init__(self, max_size: int) -> None:
+    def __init__(self, location: Path = CACHE_DIR, max_size: int = CACHE_SIZE) -> None:
+        self._location = Path(location)
+        self._location.mkdir(parents=True, exist_ok=True)
         self._max_size = max_size
-        self._data: OrderedDict[str, Ranked] = OrderedDict()
+        self._memory = joblib.Memory(location=str(self._location), verbose=0)
         self._lock = threading.Lock()
         self.hits = 0
         self.misses = 0
+        self._miss_flag = False
+        self._compute_fn: Callable[[str], Ranked] | None = None
 
-    def get(self, key: str) -> Ranked | None:
+        @self._memory.cache
+        def _cached_predict(text: str) -> Ranked:
+            self._miss_flag = True
+            if self._compute_fn is None:
+                raise RuntimeError("Compute function chưa được thiết lập")
+            return self._compute_fn(text)
+
+        self._cached_predict = _cached_predict
+
+    def get_or_compute(
+        self, text: str, compute_fn: Callable[[str], Ranked]
+    ) -> tuple[Ranked, bool]:
+        """Trả về (kết quả, cached). Lần đầu miss sẽ tính toán và ghi xuống đĩa qua joblib.Memory."""
         with self._lock:
-            value = self._data.get(key)
-            if value is None:
+            self._miss_flag = False
+            self._compute_fn = compute_fn
+            try:
+                ranked = self._cached_predict(text)
+            finally:
+                self._compute_fn = None
+
+            if self._miss_flag:
                 self.misses += 1
-                return None
-            self._data.move_to_end(key)
+                return ranked, False
             self.hits += 1
-            return value
-
-    def put(self, key: str, value: Ranked) -> None:
-        with self._lock:
-            self._data[key] = value
-            self._data.move_to_end(key)
-            while len(self._data) > self._max_size:
-                self._data.popitem(last=False)
+            return ranked, True
 
     def clear(self) -> None:
         with self._lock:
-            self._data.clear()
-            self.hits = self.misses = 0
+            self._memory.clear(warn=False)
+            self._location.mkdir(parents=True, exist_ok=True)
+            self.hits = 0
+            self.misses = 0
+
+    def _disk_entry_count(self) -> int:
+        if not self._location.exists():
+            return 0
+        return sum(1 for _ in self._location.rglob("output.pkl"))
 
     def stats(self) -> CacheStats:
         with self._lock:
             total = self.hits + self.misses
             return CacheStats(
-                size=len(self._data),
+                size=self._disk_entry_count(),
                 max_size=self._max_size,
                 hits=self.hits,
                 misses=self.misses,
@@ -63,11 +83,11 @@ class LruCache:
 
 
 class NewsgroupsModel:
-    def __init__(self, cache_size: int = CACHE_SIZE) -> None:
+    def __init__(self, cache_dir: Path = CACHE_DIR, cache_size: int = CACHE_SIZE) -> None:
         self.model: Pipeline | None = None
         self.targets: list[str] = []
         self.metadata: dict = {}
-        self.cache = LruCache(cache_size)
+        self.cache = JoblibDiskCache(location=cache_dir, max_size=cache_size)
 
     def load(self, path: Path) -> None:
         loaded = joblib.load(path)
@@ -93,51 +113,20 @@ class NewsgroupsModel:
             category=top[0].category, confidence=top[0].probability, top=top, cached=cached
         )
 
-    @staticmethod
-    def _cache_key(text: str) -> str:
-        """SHA256 hash của văn bản đã strip — tiết kiệm RAM với văn bản dài."""
-        return hashlib.sha256(text.strip().encode()).hexdigest()
+    def _compute(self, cleaned_text: str) -> Ranked:
+        if self.model is None:
+            raise RuntimeError("Model chưa được nạp")
+        return self._rank(self.model.predict_proba([cleaned_text])[0])
 
     def predict(self, text: str) -> PredictionOutput:
         if self.model is None:
             raise RuntimeError("Model chưa được nạp")
-        key = self._cache_key(text)
-        ranked = self.cache.get(key)
-        if ranked is not None:
-            return self._output(ranked, cached=True)
-        ranked = self._rank(self.model.predict_proba([text.strip()])[0])
-        self.cache.put(key, ranked)
-        return self._output(ranked, cached=False)
+        cleaned = text.strip()
+        ranked, cached = self.cache.get_or_compute(cleaned, self._compute)
+        return self._output(ranked, cached=cached)
 
     def predict_batch(self, texts: list[str]) -> list[PredictionOutput]:
-        """Batch predict: check cache trước, chỉ gọi model với những văn bản chưa có, merge kết quả lại."""
+        """Batch predict: tận dụng joblib.Memory cache cho từng văn bản trong lô."""
         if self.model is None:
             raise RuntimeError("Model chưa được nạp")
-
-        stripped = [t.strip() for t in texts]
-        keys = [self._cache_key(t) for t in stripped]
-
-        # Tách những văn bản cần gọi model (chưa có trong cache)
-        miss_indices: list[int] = []
-        miss_texts: list[str] = []
-        results: list[Ranked | None] = []
-
-        for i, (key, text) in enumerate(zip(keys, stripped)):
-            cached = self.cache.get(key)
-            results.append(cached)
-            if cached is None:
-                miss_indices.append(i)
-                miss_texts.append(text)
-
-        # Gọi model một lần cho tất cả miss
-        if miss_texts:
-            probas = self.model.predict_proba(miss_texts)
-            for idx, proba_row in zip(miss_indices, probas):
-                ranked = self._rank(proba_row)
-                self.cache.put(keys[idx], ranked)
-                results[idx] = ranked
-
-        return [
-            self._output(ranked, cached=(i not in miss_indices))
-            for i, ranked in enumerate(results)
-        ]
+        return [self.predict(t) for t in texts]

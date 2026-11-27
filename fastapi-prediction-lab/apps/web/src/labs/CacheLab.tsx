@@ -53,11 +53,12 @@ export default function CacheLab() {
 
   return (
     <section className="card">
-      <h2>Cache Lab: cold inference vs cache hit</h2>
+      <h2>Cache Lab: joblib.Memory (Disk-based Caching)</h2>
       <p className="muted">
-        Xoá cache, rồi gửi cùng một văn bản {HIT_REPEATS + 1} lần. Thời gian server lấy từ header{" "}
-        <code>X-Process-Time-Ms</code>; thời gian trình duyệt gồm cả mạng cục bộ và proxy. Con số thay
-        đổi theo máy và mỗi lần chạy.
+        Xoá cache đĩa <code>joblib.Memory</code>, rồi gửi cùng một văn bản {HIT_REPEATS + 1} lần. Lần 1
+        chạy model (COLD) và ghi kết quả xuống đĩa; lần 2 đọc &amp; deserialize từ đĩa (Disk I/O Overhead);
+        từ lần 3 trở đi tận dụng OS Page Cache nên tốc độ đọc rất nhanh. Thời gian server lấy từ header{" "}
+        <code>X-Process-Time-Ms</code>.
       </p>
 
       <button

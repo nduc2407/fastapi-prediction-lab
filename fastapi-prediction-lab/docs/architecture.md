@@ -12,7 +12,7 @@ Vite dev proxy ──────────► FastAPI (uvicorn, :8000)
                               ├─ endpoint `def`  → ThreadPool (prediction, batch, health, cache, lab/slow-sync)
                               ├─ endpoint `async def` → Event Loop (lab/fast, lab/slow-async)
                               └─ NewsgroupsModel
-                                    ├─ LruCache (RAM, khoá + đếm hit/miss)
+                                    ├─ JoblibDiskCache (joblib.Memory trên đĩa + đếm hit/miss)
                                     └─ Pipeline TF-IDF + MultinomialNB
 ```
 
@@ -24,13 +24,11 @@ Vite dev proxy ──────────► FastAPI (uvicorn, :8000)
 
 Giới hạn: ThreadPool vẫn bị GIL chi phối với code Python thuần. Với model nặng hơn nhiều, nên tách ra process riêng (`--workers N`) hoặc dịch vụ suy luận chuyên dụng.
 
-**3. Cache LRU trong RAM thay cho `joblib.Memory` (đĩa).** Model này suy luận chỉ vài ms, nên đọc và giải tuần tự hoá kết quả từ đĩa không còn lợi nhiều. Cache RAM không tốn I/O. Dùng lớp `LruCache` tự viết thay vì `functools.lru_cache` vì cần biết chính xác từng lần gọi là hit hay miss khi nhiều thread chạy song song (kiểm tra `cache_info()` trước và sau lệnh gọi sẽ sai khi có race).
+**3. Cache kết quả dự đoán trên đĩa bằng `joblib.Memory`.** Khớp trực tiếp với nội dung Chapter 12 (*Caching results with Joblib*). Kết quả được băm (hash) theo văn bản đã `strip()` và lưu xuống thư mục `.joblib_cache/`. Lần 1 (COLD) chạy pipeline và ghi cache; lần 2 có thể chịu chi phí đọc/deserialize từ đĩa (Disk I/O Overhead); từ lần 3 trở đi hưởng lợi từ OS Page Cache. Lớp `JoblibDiskCache` bọc `threading.Lock` xung quanh `joblib.Memory` để đảm bảo an toàn đa luồng trên Windows và đếm chính xác hit/miss.
 
-Đánh đổi: cache mất khi khởi động lại và không chia sẻ giữa các worker. Nếu cần, dùng Redis.
+Đánh đổi: cần quản lý dung lượng thư mục cache trên đĩa; với hệ thống phân tán nhiều node có thể thay bằng Redis.
 
-Khoá cache là văn bản đã `strip()`. Chỉ chuẩn hoá nhẹ để không làm thay đổi ngữ nghĩa.
-
-**4. Batch đi thẳng vào model, không qua cache.** `predict_proba` trên cả lô vector hoá nhanh hơn gọi lặp. Cho đơn giản, batch không đọc/ghi cache.
+**4. Batch tận dụng chung `joblib.Memory` cache.** Mỗi văn bản trong `/api/prediction/batch` đều đi qua cùng lớp cache `joblib.Memory` để tái sử dụng kết quả đã tính trước đó.
 
 **5. Giới hạn đầu vào.** Văn bản 1–10.000 ký tự, tối đa 64 văn bản mỗi batch, `sleep` của endpoint thí nghiệm tối đa 5 s. Điều này tránh một request làm treo server hoặc làm đầy bộ nhớ.
 
